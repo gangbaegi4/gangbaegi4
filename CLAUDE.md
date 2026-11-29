@@ -30,7 +30,7 @@
 4. **검수**: 중간 프레임 몇 장을 캡처해서 자막 위치와 잘림을 확인한 다음 사용자에게 보낸다.
 
 ## 옵션
-- `--template card`: 어두운 별 배경 + 둥근 카드 레이아웃
+- `--template card`(별 배경 카드)는 자청 스타일이라 쓰지 않는다.
 - `--title2-style yellow|greenbox|tagbox`: 타이틀 2번째 줄 스타일
 - plan.json의 다른 항목:
   - `broll`: `[{start, end, file}]`

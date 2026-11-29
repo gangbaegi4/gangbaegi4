@@ -1,9 +1,9 @@
 #!/usr/bin/env python3
-"""쇼츠 자동 편집기 — STYLE_GUIDE.md 스타일(자청/매운인문학 계열 정보형 쇼츠).
+"""쇼츠 자동 편집기 — STYLE_GUIDE.md 스타일(매운인문학 계열 정보형 쇼츠).
 
 두 단계로 쓴다.
   1) 분석: 음성 구간 검출(VAD) + 받아쓰기(Whisper) → plan.json 생성
-     python3 tools/shorts_edit.py plan input.mp4 -o work/plan.json --title "한국 1%들이 몰래 쓰는|제미나이 사용법"
+     python3 tools/shorts_edit.py plan input.mp4 -o work/plan.json --title "전업 작가 한국에서|절대 돈 못 법니다"
   2) 렌더: plan.json대로 컷/줌/자막/타이틀/팝업을 입혀 1080x1920 mp4 출력
      python3 tools/shorts_edit.py render work/plan.json -o out.mp4
   한 번에: python3 tools/shorts_edit.py auto input.mp4 -o out.mp4 --title "윗줄|아랫줄"
