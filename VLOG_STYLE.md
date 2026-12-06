@@ -33,5 +33,5 @@
   넓은 컷은 `height: 0.86`에 제목 라벨을, 클로즈업은 `height: 2.6`에 `focus`로 로고를 잡는다. 제품 컷 위에서는 자막에 반투명 박스가 깔린다.
 - **자막 싱크**: 글자 수 비례로 나누면 밀린다. `tools/align_captions.py`로 경계를 받아쓰기 기준으로 맞춘 뒤, 긴 문장은 짧은 창 받아쓰기로 직접 확인한다.
   렌더러는 클립 길이를 프레임 단위로 맞추고(누적 밀림 방지), 자막이 클립 경계를 넘지 않게 자른다.
-- **배경음악**: `python3 tools/make_bgm.py --style lofi -o bgm.wav --seconds N` (80BPM 일렉피아노 로파이), `bgm_volume: 0.2`, 말할 때 자동으로 작아진다.
+- **배경음악**: 밝은 곡이 기본이다. `python3 tools/make_bgm.py --style bright -o bgm.wav --seconds N` (112BPM 장조 C-G-Am-F), `bgm_volume: 0.16`, 말할 때 자동으로 작아진다. 잔잔한 곡이 필요하면 `--style lofi`.
 - **화질**: 최종 x264 CRF 16 / slow, 중간 파일 CRF 10, 말하는 장면에 약한 샤프닝(unsharp 0.45), 오디오 AAC 256k.

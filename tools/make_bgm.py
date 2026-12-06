@@ -54,7 +54,7 @@ def note(midi):
     return 440.0 * 2 ** ((midi - 69) / 12)
 
 
-def make(seconds, bpm, seed=3):
+def make(seconds, bpm, seed=3, bright=False):
     rng = np.random.default_rng(seed)
     beat = 60 / bpm
     n_beats = int(np.ceil(seconds / beat)) + 4
@@ -66,6 +66,9 @@ def make(seconds, bpm, seed=3):
 
     chords = [(57, 60, 64), (53, 57, 60), (48, 52, 55), (55, 59, 62)]  # Am F C G
     roots = [33, 29, 36, 31]
+    if bright:   # 밝은 장조 진행 C G Am F + 한 옥타브 높은 반짝이는 플럭
+        chords = [(60, 64, 67), (59, 62, 67), (57, 60, 64), (57, 60, 65)]
+        roots = [36, 31, 33, 29]
     kick_s, clap_s, hat_s = kick(int(0.4 * SR)), noise_hit(int(0.25 * SR), 0.06, rng, False), \
         noise_hit(int(0.08 * SR), 0.025, rng)
     clap_s = lowpass(clap_s, 3000) * 1.5
@@ -90,7 +93,7 @@ def make(seconds, bpm, seed=3):
             n = int(beat / 2 * SR * 0.9)
             put(bass, lowpass(saw(r, n, 0.002), 400) * env(n, 0.005, 0.15), t0 + k * beat / 2, 0.55)
         # 플럭 아르페지오: 8분음표로 코드 구성음을 한 옥타브 위에서 (멜로디감)
-        if bar >= 2:   # 처음 2마디는 비워 두고 들어오면서 분위기를 올린다
+        if bar >= (0 if bright else 2):   # 처음 2마디는 비워 두고 들어오면서 분위기를 올린다
             pattern = [0, 1, 2, 1]
             for k in range(2):
                 m = chords[bar % 4][pattern[(b % 4 * 2 + k) % 4]] + 12
@@ -208,11 +211,11 @@ if __name__ == "__main__":
     ap.add_argument("-o", "--output", required=True)
     ap.add_argument("--seconds", type=float, default=60)
     ap.add_argument("--bpm", type=float, default=None)
-    ap.add_argument("--style", default="upbeat", choices=["upbeat", "lofi"],
-                    help="upbeat: 운동/정보 쇼츠용 118BPM, lofi: 잔잔한 브이로그용 80BPM")
+    ap.add_argument("--style", default="upbeat", choices=["upbeat", "lofi", "bright"],
+                    help="upbeat: 운동/정보 쇼츠용 118BPM, lofi: 잔잔한 브이로그용 80BPM, bright: 밝은 장조 브이로그용 112BPM")
     a = ap.parse_args()
-    a.bpm = a.bpm or (80 if a.style == "lofi" else 118)
-    x = make_lofi(a.seconds, a.bpm) if a.style == "lofi" else make(a.seconds, a.bpm)
+    a.bpm = a.bpm or {"lofi": 80, "bright": 112}.get(a.style, 118)
+    x = make_lofi(a.seconds, a.bpm) if a.style == "lofi" else make(a.seconds, a.bpm, bright=a.style == "bright")
     with wave.open(a.output, "wb") as w:
         w.setnchannels(2)
         w.setsampwidth(2)
