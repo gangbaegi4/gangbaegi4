@@ -31,6 +31,24 @@ BASE_ZOOM = 1.08      # 말하는 장면: 살짝 당겨서 얼굴을 화면 위 
 PUSH = 0.045          # 클립마다 천천히 밀고 들어가는 줌 (켄 번즈)
 FACE_Y = 0.38
 
+# 화면 비율별 설정. plan의 "aspect": "vertical"(릴스·쇼츠, 기본) | "landscape"(유튜브 가로 1920x1080)
+ASPECTS = {
+    "vertical": {"size": (1080, 1920), "zoom": 1.08, "push": 0.045, "face_y": 0.38,
+                 "cap": (62, 480), "hook_s": (46, 330), "hook_b": (92, 400), "tag": (58, 330, 8)},
+    "landscape": {"size": (1920, 1080), "zoom": 1.0, "push": 0.03, "face_y": 0.36,
+                  "cap": (60, 70), "hook_s": (40, 70), "hook_b": (96, 120), "tag": (46, 50, 7)},
+}
+
+
+def set_aspect(name):
+    global W, H, BASE_ZOOM, PUSH, FACE_Y, CFG
+    CFG = ASPECTS[name]
+    W, H = CFG["size"]
+    BASE_ZOOM, PUSH, FACE_Y = CFG["zoom"], CFG["push"], CFG["face_y"]
+
+
+set_aspect("vertical")
+
 GRADES = {
     # 따뜻하고 부드러운 필름 톤: 대비/채도 살짝 내리고, 중간톤 웜, 비네팅, 미세 그레인
     "warm": "eq=contrast=0.95:saturation=0.9:gamma=1.03:brightness=0.01,"
@@ -61,7 +79,7 @@ def frame_for(clip, face, sw, sh_):
             cy = float(np.median(m[:, 2])) if cy is None else cy
     cx = 0.5 if cx is None else cx
     ch = sh_ / zoom
-    cw = ch * 9 / 16
+    cw = ch * W / H
     x = min(max(cx * sw - cw / 2, 0), sw - cw)
     y = 0.0 if cy is None else min(max(cy * sh_ - ch * FACE_Y, 0), sh_ - ch)
     ev = lambda v: int(round(v / 2)) * 2
@@ -105,10 +123,10 @@ def build_ass(plan, tl, path):
         "Bold, Italic, Underline, StrikeOut, ScaleX, ScaleY, Spacing, Angle, BorderStyle, Outline, "
         "Shadow, Alignment, MarginL, MarginR, MarginV, Encoding",
         # 자막: 작고 깔끔한 흰 글씨, 두꺼운 테두리 대신 반투명 그림자
-        f"Style: Cap,{font},62,&H00FFFFFF,&H00FFFFFF,&H70000000,&H90000000,0,0,0,0,100,100,0,0,1,2.2,2.5,2,90,90,480,1",
-        f"Style: HookS,{font},46,&H00FFFFFF,&H00FFFFFF,&H70000000,&H90000000,0,0,0,0,100,100,0,0,1,2,2,8,80,80,330,1",
-        f"Style: HookB,Pretendard Black,92,&H00FFFFFF,&H00FFFFFF,&H70000000,&H90000000,0,0,0,0,100,100,-1,0,1,3,3,8,80,80,400,1",
-        f"Style: Tag,{font},58,&H00FFFFFF,&H00FFFFFF,&H70000000,&H90000000,0,0,0,0,100,100,1,0,1,2,2,8,80,80,330,1",
+        f"Style: Cap,{font},{CFG['cap'][0]},&H00FFFFFF,&H00FFFFFF,&H70000000,&H90000000,0,0,0,0,100,100,0,0,1,2.2,2.5,2,90,90,{CFG['cap'][1]},1",
+        f"Style: HookS,{font},{CFG['hook_s'][0]},&H00FFFFFF,&H00FFFFFF,&H70000000,&H90000000,0,0,0,0,100,100,0,0,1,2,2,8,80,80,{CFG['hook_s'][1]},1",
+        f"Style: HookB,Pretendard Black,{CFG['hook_b'][0]},&H00FFFFFF,&H00FFFFFF,&H70000000,&H90000000,0,0,0,0,100,100,-1,0,1,3,3,8,80,80,{CFG['hook_b'][1]},1",
+        f"Style: Tag,{font},{CFG['tag'][0]},&H00FFFFFF,&H00FFFFFF,&H70000000,&H90000000,0,0,0,0,100,100,1,0,1,2,2,{CFG['tag'][2]},60,60,{CFG['tag'][1]},1",
         "", "[Events]",
         "Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text",
     ]
@@ -136,6 +154,7 @@ def build_ass(plan, tl, path):
 
 def render(plan, out, work):
     import numpy as np
+    set_aspect(plan.get("aspect", "vertical"))
     os.makedirs(work, exist_ok=True)
     src = plan["source"]
     sw, sh_ = probe_wh(src)
