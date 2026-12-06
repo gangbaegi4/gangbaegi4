@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """저작권 걱정 없는 배경음악을 직접 합성한다 (운동/정보 쇼츠용 경쾌한 비트).
 
-사용법: python3 tools/make_bgm.py -o bgm.wav --seconds 45 --bpm 118
+사용법: python3 tools/make_bgm.py -o bgm.wav --seconds 45 [--style upbeat|lofi] [--bpm 118]
 구성: 킥(4박) + 클랩(2·4박) + 하이햇(엇박) + 베이스 + 부드러운 패드 코드 (Am-F-C-G)
       + 3마디째부터 플럭 아르페지오
 """
@@ -122,13 +122,97 @@ def make(seconds, bpm, seed=3):
     return np.stack([left, right], axis=1) * 0.85
 
 
+def fft_lowpass(x, cutoff, slope=0.15):
+    """긴 신호용 로우패스 (주파수 영역, 부드러운 경사)."""
+    X = np.fft.rfft(x)
+    f = np.fft.rfftfreq(len(x), 1 / SR)
+    X *= 1 / (1 + (f / cutoff) ** (2 / slope * 0.25))
+    return np.fft.irfft(X, len(x))
+
+
+def make_lofi(seconds, bpm=80, seed=7):
+    """잔잔한 브이로그용 로파이: 일렉피아노 7th 코드 + 스윙 하이햇 + 부드러운 킥/스네어 + 서브 베이스 + LP 잡음."""
+    rng = np.random.default_rng(seed)
+    beat = 60 / bpm
+    bars = int(np.ceil(seconds / (4 * beat))) + 1
+    total = int(bars * 4 * beat * SR) + SR
+    keys, drums, bass = np.zeros(total), np.zeros(total), np.zeros(total)
+    # Fmaj7 - Em7 - Dm7 - Cmaj7 (따뜻하고 밝은 진행)
+    chords = [(53, 57, 60, 64), (52, 55, 59, 62), (50, 53, 57, 60), (48, 52, 55, 59)]
+    roots = [41, 40, 38, 36]
+
+    def put(buf, sig, start, gain):
+        i = int(start * SR)
+        if i >= len(buf):
+            return
+        k = min(len(sig), len(buf) - i)
+        buf[i:i + k] += sig[:k] * gain
+
+    def epiano(freq, n):
+        t = np.arange(n) / SR
+        tone = (np.sin(2 * np.pi * freq * t) + 0.25 * np.sin(4 * np.pi * freq * t) * np.exp(-t * 6)
+                + 0.08 * np.sin(2 * np.pi * freq * 7 * t) * np.exp(-t * 25))   # 종소리 같은 어택
+        trem = 1 + 0.12 * np.sin(2 * np.pi * 4.5 * t)
+        return tone * trem * np.minimum(1, t / 0.004) * np.exp(-t / 1.6)
+
+    k_n = int(0.35 * SR)
+    tk = np.arange(k_n) / SR
+    kick_s = np.sin(2 * np.pi * np.cumsum(45 + 70 * np.exp(-tk * 35)) / SR) * np.exp(-tk / 0.16)
+    sn_n = int(0.3 * SR)
+    snare_s = rng.standard_normal(sn_n) * np.exp(-np.arange(sn_n) / SR / 0.09)
+    snare_s = lowpass(snare_s, 2500)
+    hat_n = int(0.06 * SR)
+    hat_s = rng.standard_normal(hat_n)
+    hat_s = (hat_s - lowpass(hat_s, 7000)) * np.exp(-np.arange(hat_n) / SR / 0.02)
+    swing = 0.06 * beat
+    for bar in range(bars):
+        t0 = bar * 4 * beat
+        ch, r = chords[bar % 4], roots[bar % 4]
+        # 코드: 1박에 길게, 3박 반에 살짝 다시 (사람이 치는 느낌으로 음마다 조금씩 늦게)
+        for j, m in enumerate(ch):
+            put(keys, epiano(note(m), int(3.4 * beat * SR)), t0 + j * 0.018, 0.22)
+            put(keys, epiano(note(m + 12 if j == 3 else m), int(1.2 * beat * SR)), t0 + 2.5 * beat + j * 0.015, 0.1)
+        # 베이스: 1박, 3박
+        for b_, length in ((0, 1.8), (2, 1.6)):
+            n = int(length * beat * SR)
+            tt = np.arange(n) / SR
+            put(bass, np.sin(2 * np.pi * note(r) * tt) * np.minimum(1, tt / 0.01) * np.exp(-tt / 0.9), t0 + b_ * beat, 0.5)
+        if bar == 0:
+            continue   # 첫 마디는 피아노만
+        for b_ in range(4):
+            tb = t0 + b_ * beat
+            if b_ in (0, 2):
+                put(drums, kick_s, tb, 0.7)
+            if b_ == 2 and bar % 2 == 1:
+                put(drums, kick_s, tb + 0.5 * beat + swing, 0.4)
+            if b_ in (1, 3):
+                put(drums, snare_s, tb, 0.28)
+            put(drums, hat_s, tb, 0.12)
+            put(drums, hat_s, tb + 0.5 * beat + swing, 0.08)
+    crackle = np.zeros(total)
+    pos = rng.integers(0, total, int(seconds * 25))
+    crackle[pos] = rng.standard_normal(len(pos)) * 0.25
+    hiss = rng.standard_normal(total) * 0.004
+    mix = fft_lowpass(keys, 3500) + bass + fft_lowpass(drums, 5000) + fft_lowpass(crackle + hiss, 4000)
+    mix = mix[:int(seconds * SR)]
+    fade_in, fade = int(0.8 * SR), int(2.5 * SR)
+    mix[:fade_in] *= np.linspace(0, 1, fade_in)
+    mix[-fade:] *= np.linspace(1, 0, fade)
+    mix /= np.max(np.abs(mix)) + 1e-9
+    right = np.roll(mix, int(0.015 * SR)) * 0.85 + mix * 0.15
+    return np.stack([mix, right], axis=1) * 0.85
+
+
 if __name__ == "__main__":
     ap = argparse.ArgumentParser()
     ap.add_argument("-o", "--output", required=True)
     ap.add_argument("--seconds", type=float, default=60)
-    ap.add_argument("--bpm", type=float, default=118)
+    ap.add_argument("--bpm", type=float, default=None)
+    ap.add_argument("--style", default="upbeat", choices=["upbeat", "lofi"],
+                    help="upbeat: 운동/정보 쇼츠용 118BPM, lofi: 잔잔한 브이로그용 80BPM")
     a = ap.parse_args()
-    x = make(a.seconds, a.bpm)
+    a.bpm = a.bpm or (80 if a.style == "lofi" else 118)
+    x = make_lofi(a.seconds, a.bpm) if a.style == "lofi" else make(a.seconds, a.bpm)
     with wave.open(a.output, "wb") as w:
         w.setnchannels(2)
         w.setsampwidth(2)

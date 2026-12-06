@@ -86,6 +86,35 @@ def frame_for(clip, face, sw, sh_):
     return ev(x), ev(y), ev(cw), ev(ch)
 
 
+def prepare_insert(ins, work, idx):
+    """제품 컷용 캔버스(2배 해상도 PNG). 흰 배경 제품 사진을 밝은 회색 그라데이션 위에 얹는다.
+    ins: {"file", "height": 화면 높이 대비 제품 높이(0.9=전체, 2.4=클로즈업), "focus": [fx, fy](제품 이미지 안 0~1)}"""
+    import numpy as np
+    from PIL import Image
+    cw, ch = 2 * W, 2 * H
+    yy = np.linspace(0, 1, ch)[:, None, None]
+    xx = np.linspace(-1, 1, cw)[None, :, None]
+    bg = 247 - 14 * yy - 8 * xx ** 2                       # 위는 밝고 아래·가장자리는 살짝 어둡게
+    canvas = np.broadcast_to(bg, (ch, cw, 3)).astype(np.float32).copy()
+    im = np.asarray(Image.open(ins["file"]).convert("RGB")).astype(np.float32)
+    m = im.min(axis=2) < 235
+    ys, xs = np.where(m)
+    im = im[ys.min():ys.max() + 1, xs.min():xs.max() + 1]
+    ph = int(ins.get("height", 0.9) * ch)
+    pw = int(im.shape[1] * ph / im.shape[0])
+    im = np.asarray(Image.fromarray(im.astype(np.uint8)).resize((pw, ph), Image.LANCZOS)).astype(np.float32)
+    fx, fy = ins.get("focus", [0.5, 0.5])
+    ox, oy = int(cw / 2 - fx * pw), int(ch / 2 - fy * ph)
+    # 캔버스와 겹치는 부분만 '어둡게(min)' 합성 → 흰 배경은 사라지고 제품만 남는다
+    x0, y0 = max(ox, 0), max(oy, 0)
+    x1, y1 = min(ox + pw, cw), min(oy + ph, ch)
+    region = canvas[y0:y1, x0:x1]
+    canvas[y0:y1, x0:x1] = np.minimum(region, im[y0 - oy:y1 - oy, x0 - ox:x1 - ox])
+    path = os.path.join(work, f"insert{idx:02d}.png")
+    Image.fromarray(canvas.clip(0, 255).astype(np.uint8)).save(path)
+    return path
+
+
 def atempo(speed):
     parts, s = [], speed
     while s > 2.0:
@@ -104,6 +133,19 @@ class Timeline:
             self.items.append((c["s"], c["e"], o, sp))
             o += d
         self.total = o
+
+    def map_range(self, a, b):
+        """원본 구간 [a, b] → 가장 많이 겹치는 클립 하나 안에서의 출력 구간 (없으면 None).
+        자막이 클립 경계를 넘어 다른 장면까지 늘어나지 않게 한다."""
+        best = None
+        for s, e, o, sp in self.items:
+            ov = min(b, e) - max(a, s)
+            if ov > 0 and (best is None or ov > best[0]):
+                best = (ov, s, e, o, sp)
+        if best is None:
+            return None
+        _, s, e, o, sp = best
+        return o + (max(a, s) - s) / sp, o + (min(b, e) - s) / sp
 
     def map(self, t):
         """원본 시간 → 출력 시간 (빠진 구간이면 None)."""
@@ -127,6 +169,10 @@ def build_ass(plan, tl, path):
         f"Style: HookS,{font},{CFG['hook_s'][0]},&H00FFFFFF,&H00FFFFFF,&H70000000,&H90000000,0,0,0,0,100,100,0,0,1,2,2,8,80,80,{CFG['hook_s'][1]},1",
         f"Style: HookB,Pretendard Black,{CFG['hook_b'][0]},&H00FFFFFF,&H00FFFFFF,&H70000000,&H90000000,0,0,0,0,100,100,-1,0,1,3,3,8,80,80,{CFG['hook_b'][1]},1",
         f"Style: Tag,{font},{CFG['tag'][0]},&H00FFFFFF,&H00FFFFFF,&H70000000,&H90000000,0,0,0,0,100,100,1,0,1,2,2,{CFG['tag'][2]},60,60,{CFG['tag'][1]},1",
+        # 제품 컷(밝은 배경) 위에서는 자막에 반투명 박스를 깐다
+        f"Style: CapBox,{font},{CFG['cap'][0]},&H00FFFFFF,&H00FFFFFF,&H70000000,&H70000000,0,0,0,0,100,100,0,0,3,12,0,2,90,90,{CFG['cap'][1]},1",
+        f"Style: Prod,Pretendard Black,{int(CFG['cap'][0] * 1.15)},&H00111111,&H00111111,&H00FFFFFF,&H00000000,0,0,0,0,100,100,-1,0,1,0,0,7,110,110,{int(H * 0.08)},1",
+        f"Style: ProdS,{font},{int(CFG['cap'][0] * 0.62)},&H00777777,&H00777777,&H00FFFFFF,&H00000000,0,0,0,0,100,100,2,0,1,0,0,7,112,112,{int(H * 0.08) + int(CFG['cap'][0] * 1.35)},1",
         "", "[Events]",
         "Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text",
     ]
@@ -143,11 +189,25 @@ def build_ass(plan, tl, path):
         clip = next(c for c in plan["clips"] if c["s"] == s and c["e"] == e)
         if clip.get("tag"):
             add(o, o + (e - s) / sp, "Tag", r"{\fad(120,120)}" + clip["tag"])
-    for c in plan["captions"]:
-        a, b = tl.map(c["s"]), tl.map(c["e"])
-        if a is None or b is None:
+    boxes = []
+    for n in plan.get("inserts", []):
+        r = tl.map_range(n["s"], n["e"])
+        if r is None:
             continue
-        ev.append(f"Dialogue: 1,{ass_time(a)},{ass_time(b)},Cap,,0,0,0,,{c['text']}")
+        a, b = r
+        boxes.append((a, b))
+        ly = int(H * 0.08)
+        if n.get("label"):   # 제품 화면이 뜬 뒤(2프레임) 왼쪽에서 살짝 밀려 들어온다
+            add(a + 0.07, b, "Prod", r"{\fad(120,0)\move(80,%d,110,%d,0,260)}" % (ly, ly) + n["label"])
+        if n.get("sublabel"):
+            add(a + 0.07, b, "ProdS", r"{\fad(250,0)}" + n["sublabel"])
+    for c in plan["captions"]:
+        r = tl.map_range(c["s"], c["e"])
+        if r is None or r[1] - r[0] < 0.15:
+            continue
+        a, b = r
+        on_insert = any(min(b, y) - max(a, x) > 0.5 * (b - a) for x, y in boxes)
+        ev.append(f"Dialogue: 1,{ass_time(a)},{ass_time(b)},{'CapBox' if on_insert else 'Cap'},,0,0,0,,{c['text']}")
     with open(path, "w", encoding="utf-8") as f:
         f.write("\n".join(head + ev) + "\n")
 
@@ -159,7 +219,16 @@ def render(plan, out, work):
     src = plan["source"]
     sw, sh_ = probe_wh(src)
     face = np.load(plan["face"]) if plan.get("face") else None
-    clips = plan["clips"]
+    # 클립 길이를 프레임 단위로 맞춘다. 안 맞추면 이어 붙일 때 클립마다 몇 ms씩 어긋나서
+    # 뒤로 갈수록 영상·자막·소리가 밀린다.
+    clips = []
+    for c in plan["clips"]:
+        c = dict(c)
+        sp = c.get("speed", 1)
+        n = max(1, round((c["e"] - c["s"]) / sp * FPS))
+        c["e"] = round(c["s"] + n / FPS * sp, 6)
+        clips.append(c)
+    plan = dict(plan, clips=clips)
     tl = Timeline(clips)
 
     # 클립마다 따로 잘라서(메모리 절약) 중간 파일로 만든 뒤 이어 붙인다
@@ -172,13 +241,29 @@ def render(plan, out, work):
         vf = (f"setpts=PTS/{sp},fps={FPS},crop={cw}:{ch}:{x}:{y},scale={W}:{H}:flags=lanczos,"
               f"scale=w='trunc({W}*(1+{push}*t/{d:.3f})/2)*2':h='trunc({H}*(1+{push}*t/{d:.3f})/2)*2'"
               f":eval=frame:flags=bicubic,crop={W}:{H},setsar=1")
+        if sp == 1 and plan.get("sharpen", True):
+            vf += ",unsharp=5:5:0.45:5:5:0"
         vol = c.get("volume", 1.0 if sp == 1 else 0.45)
         af = (f"{atempo(sp) if sp != 1 else 'anull'},volume={vol},aresample=48000,"
               f"afade=t=in:d=0.012,afade=t=out:st={max(d - 0.02, 0):.3f}:d=0.02")
         part = os.path.join(work, f"clip{i:02d}.mkv")
-        sh(["ffmpeg", "-y", "-v", "error", "-ss", f"{c['s']:.3f}", "-t", f"{c['e'] - c['s']:.3f}",
-            "-i", src, "-vf", vf, "-af", af, "-t", f"{d:.3f}", "-c:v", "libx264", "-preset", "veryfast",
-            "-crf", "12", "-c:a", "pcm_s16le", part])
+        # 이 클립 안에 들어가는 제품 컷(원본 시간 기준) → 클립 안 시간으로 바꿔 오버레이
+        ins_here = [(k, n) for k, n in enumerate(plan.get("inserts", []))
+                    if sp == 1 and n["s"] < c["e"] and n["e"] > c["s"]]
+        inputs, chain = ["-ss", f"{c['s']:.3f}", "-t", f"{c['e'] - c['s']:.3f}", "-i", src], f"[0:v]{vf}[b0]"
+        for j, (k, n) in enumerate(ins_here):
+            a, b = max(n["s"], c["s"]) - c["s"], min(n["e"], c["e"]) - c["s"]
+            dd = b - a
+            z0, z1 = n.get("zoom", [1.0, 1.07])
+            inputs += ["-loop", "1", "-framerate", str(FPS), "-t", f"{dd:.3f}",
+                       "-i", prepare_insert(n, work, k)]
+            chain += (f";[{j + 1}:v]scale=w='trunc({W}*({z0}+{z1 - z0}*t/{dd:.3f})/2)*2'"
+                      f":h='trunc({H}*({z0}+{z1 - z0}*t/{dd:.3f})/2)*2':eval=frame:flags=lanczos,"
+                      f"crop={W}:{H},setsar=1,format=yuv420p,setpts=PTS-STARTPTS+{a:.3f}/TB[i{j}]"
+                      f";[b{j}][i{j}]overlay=enable='between(t,{a:.3f},{b:.3f})':eof_action=pass[b{j + 1}]")
+        chain += f";[b{len(ins_here)}]format=yuv420p[vo];[0:a]{af}[ao]"
+        sh(["ffmpeg", "-y", "-v", "error", *inputs, "-filter_complex", chain, "-map", "[vo]", "-map", "[ao]",
+            "-t", f"{d:.3f}", "-c:v", "libx264", "-preset", "fast", "-crf", "10", "-c:a", "pcm_s16le", part])
         parts.append(part)
     lst = os.path.join(work, "concat.txt")
     with open(lst, "w") as f:
@@ -212,8 +297,8 @@ def render(plan, out, work):
     with open(script, "w") as f:
         f.write(";\n".join(fc))
     sh(["ffmpeg", "-y", "-v", "error", *inputs, "-filter_complex_script", script,
-        "-map", "[vout]", "-map", "[aout]", "-c:v", "libx264", "-preset", "medium", "-crf", "19",
-        "-profile:v", "high", "-c:a", "aac", "-b:a", "192k", "-movflags", "+faststart",
+        "-map", "[vout]", "-map", "[aout]", "-c:v", "libx264", "-preset", "slow", "-crf", "16",
+        "-profile:v", "high", "-c:a", "aac", "-b:a", "256k", "-movflags", "+faststart",
         "-t", f"{tl.total:.3f}", out])
     boost_loudness(out, lufs, work)   # loudnorm 1패스가 모자라면 리미터로 목표까지
     print(f"완료: {out} ({tl.total:.1f}초, {measure_lufs(out):.1f} LUFS)")
@@ -231,6 +316,9 @@ def main():
     for k in ("source", "face", "bgm"):
         if plan.get(k) and not os.path.isabs(plan[k]):
             plan[k] = os.path.join(base, plan[k])
+    for n in plan.get("inserts", []):
+        if not os.path.isabs(n["file"]):
+            n["file"] = os.path.join(base, n["file"])
     os.makedirs(os.path.dirname(os.path.abspath(a.out)), exist_ok=True)
     render(plan, a.out, os.path.join(base, "_vlog_work"))
 
