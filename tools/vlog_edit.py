@@ -187,7 +187,7 @@ def render(plan, out, work):
 
     ass = os.path.join(work, "subs.ass")
     build_ass(plan, tl, ass)
-    grade = GRADES[plan.get("grade", "warm")]
+    grade = GRADES[plan.get("grade", "none")]
     esc = lambda p: p.replace("\\", "/").replace(":", r"\:")
     fc.append(f"[cv]{grade},subtitles='{esc(ass)}':fontsdir='{esc(FONTS)}',format=yuv420p[vout]")
 
