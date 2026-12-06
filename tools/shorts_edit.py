@@ -120,6 +120,10 @@ def transcribe(samples, segs, sr=16000):
     out = []
     for s, e in segs:
         st = rec.create_stream()
+        try:
+            st.set_option("max_tokens_per_second", "20")   # 한국어는 토큰이 촘촘해서 기본 6이면 잘린다
+        except Exception:
+            pass
         st.accept_waveform(sr, samples[int(s * sr):int(e * sr)])
         rec.decode_stream(st)
         out.append(st.result.text.strip())
